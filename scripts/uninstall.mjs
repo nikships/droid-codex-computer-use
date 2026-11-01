@@ -56,7 +56,12 @@ if (!entry) {
 }
 
 const installDir = path.join(factory, INSTALL_DIR_NAME);
-if (fs.existsSync(installDir)) {
+const stillUsed = Object.values(config.mcpServers).some((server) =>
+  Array.isArray(server?.args) && server.args.some((arg) =>
+    typeof arg === "string" && path.resolve(arg) === path.join(installDir, "launcher.mjs")));
+if (stillUsed) {
+  console.log(`Kept ${installDir}: another MCP entry still uses it.`);
+} else if (fs.existsSync(installDir)) {
   fs.rmSync(installDir, { recursive: true, force: true });
   console.log(`Removed ${installDir}`);
 }

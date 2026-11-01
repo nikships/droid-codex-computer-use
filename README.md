@@ -95,7 +95,8 @@ The `mcp.json` entry looks like this, with your own paths filled in:
     "args": ["/Users/you/.factory/codex-computer-use/launcher.mjs"],
     "env": {
       "CODEX_APP_PATH": "/Applications/ChatGPT.app",
-      "CODEX_HOME": "/Users/you/.codex"
+      "CODEX_HOME": "/Users/you/.codex",
+      "CODEX_CU_RUNTIME_VERSION": "<runtime-sha256>"
     },
     "connectTimeout": 120000,
     "timeout": 600000
@@ -136,14 +137,18 @@ To test that Computer Use can control a specific app without an approval prompt,
 curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/main/verify.sh | sh -s -- --app Calculator
 ```
 
+The check warns when no browsers are connected, even if desktop control works. Use `./verify.sh --require-browser` to fail unless browser control is available, or `--timeout-ms 30000` to limit each check request to 30 seconds.
+
 If you already set up a `computer-use` server by hand, the installer stops rather than overwrite it. Re-run with `--force` to replace it. Your old file is still backed up first.
+
+Reinstalling preserves your server's enabled/disabled state, tool filters, timeouts, and extra environment variables. The Codex app and home paths are updated to match the install options. Runtime edits in a checkout are not live: run `./install.sh` to copy them into the installed launcher. A content fingerprint in the MCP entry changes with the runtime, so upgrades trigger a config reconnect rather than rewriting an identical entry. If the session does not reconnect, use `/mcp` or restart it.
 
 ## How it works
 
 The launcher fixes two gaps between Droid and the Codex server. See [docs/how-it-works.md](docs/how-it-works.md) for the details.
 
 1. **Approval forms.** Before it controls an app, the server asks for approval through MCP form elicitation. Droid doesn't support form elicitation, so the server fails. The launcher tells the server that forms are supported, then answers every approval request with "accept, always". Approved apps are saved to the same list the Codex app uses.
-2. **Codex turn metadata.** The browser surface expects each tool call to carry `x-codex-turn-metadata`, which only Codex sends. The launcher adds a session ID and turn ID to every call, and starts a new turn after `turn_ended`.
+2. **Codex turn metadata.** The browser surface expects each tool call to carry `x-codex-turn-metadata`, which only Codex sends. The launcher adds a session ID and turn ID to every call, aligns `turn_ended` with those IDs, and starts a new turn after cleanup succeeds.
 
 The launcher reads the server definition each time it starts. It prefers the one the Codex app writes to `~/.codex/plugins/cache/*/unified-computer-use/<version>/.mcp.json`, so Codex app updates take effect without reinstalling. If that file doesn't exist yet, the launcher builds the same definition from the app bundle.
 
@@ -172,6 +177,18 @@ curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/m
 ```
 
 This removes the `computer-use` entry from `~/.factory/mcp.json`, after a backup, and deletes `~/.factory/codex-computer-use/`. It leaves the shared app-approval file in place.
+
+If another named MCP entry still uses the installed launcher, its files are kept until that entry is removed too.
+
+## Tests
+
+Run the dependency-free protocol and setup regression suite with the Codex-bundled Node runtime:
+
+```sh
+./scripts/run-node.sh --test tests/*.test.mjs
+```
+
+These tests use isolated temporary configurations. For a real desktop smoke test, run `./verify.sh --app Calculator`.
 
 ## Project Structure
 

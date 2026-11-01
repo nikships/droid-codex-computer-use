@@ -80,18 +80,22 @@ export function appVersion(appPath) {
 // The Codex app writes a fully resolved server definition for its computer-use
 // plugin into its plugin cache. Prefer that, because it carries whatever
 // environment the installed Codex version expects.
-function findManifest(home, version) {
+function findManifests(home, version) {
   const cacheRoot = path.join(home, "plugins", "cache");
   const manifests = [];
   for (const marketplace of safeReaddir(cacheRoot)) {
     const pluginDir = path.join(cacheRoot, marketplace, PLUGIN_NAME);
     for (const versionDir of safeReaddir(pluginDir)) {
       const file = path.join(pluginDir, versionDir, ".mcp.json");
-      if (exists(file)) manifests.push({ file, versionDir, mtime: fs.statSync(file).mtimeMs });
+      try {
+        manifests.push({ file, versionDir, mtime: fs.statSync(file).mtimeMs });
+      } catch {
+        // Codex can replace cache entries while we are discovering them.
+      }
     }
   }
-  manifests.sort((a, b) => b.mtime - a.mtime);
-  return manifests.find((m) => m.versionDir === version) ?? manifests[0];
+  return manifests.sort((a, b) =>
+    Number(b.versionDir === version) - Number(a.versionDir === version) || b.mtime - a.mtime);
 }
 
 function safeReaddir(dir) {
@@ -103,12 +107,18 @@ function safeReaddir(dir) {
 }
 
 function serverFromManifest(file) {
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-  const servers = parsed?.mcpServers ?? {};
-  const server = servers.cua_repl ?? Object.values(servers)[0];
-  if (!server?.command || !Array.isArray(server.args)) return undefined;
-  if (!exists(server.command) || (server.args[0] && !exists(server.args[0]))) return undefined;
-  return { command: server.command, args: server.args, env: server.env ?? {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const servers = parsed?.mcpServers ?? {};
+    const server = servers.cua_repl ?? Object.values(servers)[0];
+    if (typeof server?.command !== "string" || !Array.isArray(server.args) ||
+        !server.args.every((arg) => typeof arg === "string")) return undefined;
+    if (!exists(server.command) || (server.args[0] && !exists(server.args[0]))) return undefined;
+    return { command: server.command, args: server.args, env: server.env ?? {} };
+  } catch {
+    // An incomplete, unreadable, or stale cache must not prevent bundle fallback.
+    return undefined;
+  }
 }
 
 // Mirrors the environment the Codex app generates. Used when the plugin cache
@@ -146,8 +156,7 @@ export function deriveServer(appPath, home) {
 
 export function resolveServer({ appPath, home }) {
   const version = appVersion(appPath);
-  const manifest = findManifest(home, version);
-  if (manifest) {
+  for (const manifest of findManifests(home, version)) {
     const server = serverFromManifest(manifest.file);
     if (server) return { ...server, source: "codex-manifest", manifestPath: manifest.file, version };
   }

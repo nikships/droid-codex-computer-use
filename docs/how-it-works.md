@@ -23,7 +23,7 @@ The Codex app runs this server with a long list of environment variables. It wri
 ~/.codex/plugins/cache/<marketplace>/unified-computer-use/<codex-version>/.mcp.json
 ```
 
-`runtime/codex.mjs` reads that file. It picks the version that matches the installed app, or falls back to the newest one. If the file doesn't exist, it builds the same definition from the app bundle and `CODEX_HOME`.
+`runtime/codex.mjs` reads that file. It tries versions matching the installed app first, then other versions from newest to oldest. Malformed, unreadable, or stale entries are skipped. If no usable entry exists, it builds the same definition from the app bundle and `CODEX_HOME`.
 
 ## Problem 1: form elicitation
 
@@ -75,17 +75,17 @@ The launcher adds this to every `tools/call` request that doesn't already have i
 }
 ```
 
-The session ID stays the same while the launcher runs. A new turn ID starts after each `turn_ended` call, matching how Codex marks turn boundaries.
+The session ID stays the same while the launcher runs. The launcher also sets the `session_id` and `turn_id` arguments of `turn_ended` to the IDs in that call's metadata, so clients do not need to know generated IDs. A new turn ID starts only after cleanup succeeds. Failed cleanup leaves the current turn intact for retry.
 
 ## Everything else passes through
 
-All other messages, in both directions, are forwarded unchanged. That includes tool lists, results, images, and notifications. The server's stderr goes to Droid's MCP log.
+All other messages, in both directions, are forwarded unchanged. That includes tool lists, results, images, and notifications. Existing client capabilities and caller-supplied turn metadata are preserved. The server's stderr goes to Droid's MCP log.
 
 ## Updates
 
 - **Codex app updates:** nothing to do. The launcher looks up the server definition each time it starts.
 - **Codex app moved or renamed:** run the install command again. The `mcp.json` entry stores the app path because Droid needs a fixed `command` to run.
-- **New versions of this repo:** run the install command again. It copies the latest launcher into `~/.factory/codex-computer-use/`.
+- **New versions of this repo or local edits:** run the install command again. It copies the launcher into `~/.factory/codex-computer-use/` and rewrites `mcp.json`, which [Droid watches for changes](https://docs.factory.com/harness/mcp#configuration-file). The `CODEX_CU_RUNTIME_VERSION` environment value is a SHA-256 of the installed runtime files. It changes on runtime upgrades to ensure the server configuration differs, even when all paths stay the same. Reinstalling identical runtime bytes keeps the fingerprint stable. Editing the checkout alone does not update a running server. Reconnection resets the persistent JavaScript REPL; if tools remain stale, reconnect through `/mcp` or start a new session.
 
 ## The curl installer
 

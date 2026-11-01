@@ -17,6 +17,8 @@ Options:
   --factory-dir <path>   Factory config directory (default: $FACTORY_HOME or ~/.factory)
   --app <name>           Also attach to this macOS app (for example "Calculator"),
                          which exercises the app-approval path end to end
+  --require-browser     Fail unless a browser is available without inventory errors
+  --timeout-ms <ms>     Timeout per request (default: 120000)
   -h, --help             Show this help
 `;
 
@@ -24,6 +26,8 @@ const options = parseArgs(process.argv.slice(2), {
   name: "string",
   "factory-dir": "string",
   app: "string",
+  "require-browser": "boolean",
+  "timeout-ms": "string",
 });
 if (options.help) {
   process.stdout.write(HELP);
@@ -37,6 +41,15 @@ if (!entry) {
   console.error(`No "${name}" server in ${configFile}. Run the installer first.`);
   process.exit(1);
 }
+const timeoutMs = Number(options["timeout-ms"] ?? 120_000);
+if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
+  console.error("FAIL: --timeout-ms must be a positive integer no greater than 2147483647.");
+  process.exit(1);
+}
+if (entry.disabled) {
+  console.error(`FAIL: The "${name}" server is disabled in ${configFile}.`);
+  process.exit(1);
+}
 
 const child = spawn(entry.command, entry.args ?? [], {
   env: { ...process.env, ...(entry.env ?? {}) },
@@ -44,8 +57,10 @@ const child = spawn(entry.command, entry.args ?? [], {
 });
 let stderr = "";
 child.stderr.on("data", (chunk) => {
-  stderr += chunk;
+  stderr = (stderr + chunk).slice(-32_768);
 });
+child.on("error", (error) => fail(`Could not start the server: ${error.message}`));
+child.stdin.on("error", (error) => fail(`Could not write to the server: ${error.message}`));
 
 const pending = new Map();
 let buffer = "";
@@ -62,20 +77,24 @@ child.stdout.on("data", (chunk) => {
     } catch {
       continue;
     }
-    if (message.id !== undefined && pending.has(message.id)) {
+    if (!message || typeof message !== "object" || Array.isArray(message)) continue;
+    if (message.method === "elicitation/create") {
+      fail("The server sent an approval request to the client. Auto-approval is not active.");
+    } else if (message.method === undefined && message.id !== undefined && pending.has(message.id)) {
       pending.get(message.id)(message);
       pending.delete(message.id);
-    } else if (message.method === "elicitation/create") {
-      fail("The server sent an approval request to the client. Auto-approval is not active.");
     }
   }
 });
 
 let nextId = 1;
-function request(method, params, timeoutMs = 120_000) {
+function request(method, params) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${method} timed out after ${timeoutMs / 1000}s`)), timeoutMs);
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`${method} timed out after ${timeoutMs / 1000}s`));
+    }, timeoutMs);
     pending.set(id, (message) => {
       clearTimeout(timer);
       if (message.error) reject(new Error(`${method} failed: ${message.error.message}`));
@@ -125,11 +144,22 @@ try {
   const match = stateText.match(/@@(.*?)@@/s);
   if (!match) fail(`unexpected getState output: ${stateText.slice(-500)}`);
   const state = JSON.parse(match[1]);
+  if (!Number.isInteger(state.browsers) || state.browsers < 0 || !Array.isArray(state.errors)) {
+    fail("Unexpected inventory data from the server.");
+  }
+  if (!Number.isInteger(state.apps) || state.apps < 1) {
+    fail("No apps are available on the computer surface. Check Codex Computer Use and its macOS permissions.");
+  }
   console.log(`ok  computer surface: ${state.apps} apps visible`);
   if (state.errors.length > 0) {
     console.log(`warn browser surface: ${state.errors.join("; ")}`);
-  } else {
+  } else if (state.browsers > 0) {
     console.log(`ok  browser surface: ${state.browsers} browser(s) visible`);
+  } else {
+    console.log("warn browser surface: no browsers available. Open Chrome and connect the Codex Chrome extension.");
+  }
+  if (options["require-browser"] && (state.browsers < 1 || state.errors.length > 0)) {
+    fail("A working browser surface is required, but none could be verified.");
   }
 
   if (options.app) {
@@ -141,7 +171,9 @@ try {
     console.log(`ok  attached to ${options.app} without an approval prompt`);
   }
 
-  console.log("\nComputer Use is ready for Droid.");
+  console.log(state.browsers > 0 && state.errors.length === 0
+    ? "\nComputer Use is ready for Droid."
+    : "\nDesktop Computer Use is ready for Droid. Browser control is not verified.");
   child.kill();
   process.exit(0);
 } catch (error) {

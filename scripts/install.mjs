@@ -1,5 +1,6 @@
 // Installs the Codex computer-use launcher and registers it in Droid's mcp.json.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,12 +60,18 @@ const nodePath = bundledNodePath(appPath);
 
 // Fails early if this Codex build has no computer-use runtime.
 const server = resolveServer({ appPath, home });
+const runtimeFiles = ["launcher.mjs", "codex.mjs"].map((file) =>
+  [file, fs.readFileSync(path.join(repoRoot, "runtime", file))]);
+const runtimeHash = createHash("sha256");
+for (const [file, contents] of runtimeFiles) runtimeHash.update(file).update("\0").update(contents);
+const runtimeVersion = runtimeHash.digest("hex");
 
 const entry = {
   type: "stdio",
   command: nodePath,
   args: [launcherPath],
-  env: { CODEX_APP_PATH: appPath, CODEX_HOME: home },
+  // Changing this value forces clients to reconnect after a runtime upgrade.
+  env: { CODEX_APP_PATH: appPath, CODEX_HOME: home, CODEX_CU_RUNTIME_VERSION: runtimeVersion },
   connectTimeout: 120000,
   timeout: 600000,
 };
@@ -98,9 +105,10 @@ if (existing && !isOurEntry(existing) && !options.force) {
   log("Re-run with --force to replace it (a backup is made first), or pick another --name.");
   process.exit(1);
 }
-for (const key of ["disabled", "disabledTools"]) {
+for (const key of ["disabled", "enabledTools", "disabledTools", "timeout", "connectTimeout"]) {
   if (existing && existing[key] !== undefined) entry[key] = existing[key];
 }
+entry.env = { ...(existing?.env ?? {}), ...entry.env };
 
 if (options["dry-run"]) {
   log();
@@ -110,8 +118,8 @@ if (options["dry-run"]) {
 }
 
 fs.mkdirSync(installDir, { recursive: true });
-for (const file of ["launcher.mjs", "codex.mjs"]) {
-  fs.copyFileSync(path.join(repoRoot, "runtime", file), path.join(installDir, file));
+for (const [file, contents] of runtimeFiles) {
+  fs.writeFileSync(path.join(installDir, file), contents);
 }
 
 const backup = backupFile(configFile, "codex-computer-use");
@@ -123,6 +131,10 @@ if (backup) log(`Backed up the previous mcp.json to ${backup}`);
 log("Installed. Droid reloads mcp.json automatically.");
 
 if (options["no-verify"]) process.exit(0);
+if (entry.disabled) {
+  log("Server remains disabled. Skipping the connection check.");
+  process.exit(0);
+}
 
 log();
 log("Checking the connection...");
