@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const CODEX_BUNDLE_ID = "com.openai.codex";
 const PLUGIN_NAME = "unified-computer-use";
@@ -113,7 +114,17 @@ function serverFromManifest(file) {
     const server = servers.cua_repl ?? Object.values(servers)[0];
     if (typeof server?.command !== "string" || !Array.isArray(server.args) ||
         !server.args.every((arg) => typeof arg === "string")) return undefined;
-    if (!exists(server.command) || (server.args[0] && !exists(server.args[0]))) return undefined;
+    if (!exists(server.command)) return undefined;
+    // Current Codex manifests prepend Node flags such as --import. Validate
+    // path operands, not the flag itself, without changing the launch command.
+    for (const arg of server.args) {
+      const value = arg.startsWith("--") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
+      const filePath = value.startsWith("file:") ? fileURLToPath(value) : value;
+      if (path.isAbsolute(filePath) && !exists(filePath)) return undefined;
+    }
+    if (server.args[0] && !server.args[0].startsWith("-") && !exists(server.args[0])) return undefined;
+    if (server.env != null && (typeof server.env !== "object" || Array.isArray(server.env) ||
+        !Object.values(server.env).every((value) => typeof value === "string"))) return undefined;
     return { command: server.command, args: server.args, env: server.env ?? {} };
   } catch {
     // An incomplete, unreadable, or stale cache must not prevent bundle fallback.

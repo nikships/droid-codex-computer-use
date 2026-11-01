@@ -26,6 +26,29 @@ test("tries older manifests when the newest points at a removed runtime", (t) =>
   assert.equal(resolveServer(f).manifestPath, good);
 });
 
+test("preserves Node preload flags from current Codex manifests", (t) => {
+  const f = fixture(t);
+  const preload = f.write(path.join(f.dir, "preload.mjs"), "");
+  const script = f.write(path.join(f.dir, "server.mjs"), "");
+  const server = { command: process.execPath, args: ["--import", new URL(`file://${preload}`).href, script], env: { TEST: "1" } };
+  const manifest = f.manifest("current", server);
+  assert.equal(resolveServer(f).manifestPath, manifest);
+  assert.deepEqual(resolveServer(f).args, server.args);
+  assert.deepEqual(resolveServer(f).env, server.env);
+});
+
+test("skips stale preload paths and malformed manifest environments", (t) => {
+  const f = fixture(t);
+  const script = f.write(path.join(f.dir, "server.mjs"), "");
+  const good = f.manifest("good", { command: process.execPath, args: [script] });
+  const bad = f.manifest("bad", { command: process.execPath, args: ["--import=file:///missing/preload.mjs", script] });
+  const invalid = f.manifest("invalid", { command: process.execPath, args: [script], env: "not-an-object" });
+  fs.utimesSync(good, 1, 1);
+  fs.utimesSync(bad, 2, 2);
+  fs.utimesSync(invalid, 3, 3);
+  assert.equal(resolveServer(f).manifestPath, good);
+});
+
 test("reinstall preserves tool allowlists, timeouts, and user environment", (t) => {
   const f = fixture(t);
   f.manifest("test", { command: process.execPath, args: [f.write(path.join(f.dir, "server.mjs"), "")] });

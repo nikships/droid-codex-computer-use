@@ -23,7 +23,7 @@ The Codex app runs this server with a long list of environment variables. It wri
 ~/.codex/plugins/cache/<marketplace>/unified-computer-use/<codex-version>/.mcp.json
 ```
 
-`runtime/codex.mjs` reads that file. It tries versions matching the installed app first, then other versions from newest to oldest. Malformed, unreadable, or stale entries are skipped. If no usable entry exists, it builds the same definition from the app bundle and `CODEX_HOME`.
+`runtime/codex.mjs` reads that file. It tries versions matching the installed app first, then other versions by modification time, newest first. Malformed, unreadable, or stale entries are skipped. Node flags such as `--import` are preserved, and absolute path operands (including file URLs) are checked for stale files. If no usable entry exists, it builds the same definition from the app bundle and `CODEX_HOME`.
 
 ## Problem 1: form elicitation
 
@@ -55,6 +55,8 @@ The launcher rewrites the `initialize` request to add `elicitation.form`. When t
 ~/Library/Group Containers/2DC432GLL2.com.openai.sky.CUAService/Library/Application Support/Software/ComputerUseAppApprovals.json
 ```
 
+If the request's `_meta.persist` list does not allow `"always"`, the launcher accepts with `"session"` instead. Explicit URL-mode elicitation passes through; a form approval is not a substitute for completing an authentication flow.
+
 ## Problem 2: Codex turn metadata
 
 The browser surface reads `x-codex-turn-metadata` from each tool call's `_meta`. That field is a JSON string, and it must contain `session_id` and `turn_id`. Without it, `cua.getState()` reports:
@@ -77,9 +79,21 @@ The launcher adds this to every `tools/call` request that doesn't already have i
 
 The session ID stays the same while the launcher runs. The launcher also sets the `session_id` and `turn_id` arguments of `turn_ended` to the IDs in that call's metadata, so clients do not need to know generated IDs. A new turn ID starts only after cleanup succeeds. Failed cleanup leaves the current turn intact for retry.
 
+Valid caller metadata is preserved in either JSON-string or object form. Malformed metadata and missing or empty required IDs are repaired without losing other valid fields. Cleanup also accepts object-form metadata. Concurrent successful cleanup responses for the same generated turn advance it only once.
+
 ## Everything else passes through
 
-All other messages, in both directions, are forwarded unchanged. That includes tool lists, results, images, and notifications. Existing client capabilities and caller-supplied turn metadata are preserved. The server's stderr goes to Droid's MCP log.
+All other messages, in both directions, are forwarded unchanged. That includes tool lists, results, images, cancellations, and notifications. Existing client capabilities and valid caller-supplied turn metadata are preserved. The server's stderr goes to Droid's MCP log.
+
+The transport reads incrementally, handles fragmented UTF-8, and waits for writes instead of buffering unlimited screenshot responses for a slow client. It drains the server's output before exiting, including a final line without a newline. On client EOF it closes the server input, allows two seconds for shutdown, then sends SIGTERM and escalates to SIGKILL after another two seconds if necessary. Interrupt and termination signals are forwarded.
+
+No tool call is retried automatically. JavaScript may have clicked or typed before an error, so replaying it is unsafe. A runtime execution timeout resets the JavaScript kernel; callers must rebind targets and observe their current state before deciding what to repeat.
+
+## Desktop verification versus browser verification
+
+`verify.sh` checks initialization, inventory, optional app attachment, and turn cleanup. `--exercise` additionally checks repeated full AX reads, image delivery, JavaScript error recovery, an intentional non-UI execution timeout, reset, and app access afterward. It reports latency without editing app content. A successful inventory alone does not prove screenshot capture works.
+
+Desktop and browser inventory can fail independently. Current Codex manifests can preload a browser-access requirement; the launcher preserves that preload and inherits any host environment provided by its parent. If no browser-access host is available, verification reports the error and `--require-browser` fails. Auto-approving elicitation does not create browser-host grants or bypass organization policy.
 
 ## Updates
 
