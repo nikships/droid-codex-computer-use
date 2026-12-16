@@ -1,6 +1,6 @@
 # How it works
 
-This page explains why the Codex Computer Use server fails in Droid, and what the launcher changes to fix it.
+This page explains why the Codex Computer Use server fails in Droid, what the launcher changes to fix it, and how the Skydive server drives OpenAI's Skydive agent.
 
 ## The pieces
 
@@ -95,11 +95,71 @@ No tool call is retried automatically. JavaScript may have clicked or typed befo
 
 Desktop and browser inventory can fail independently. Current Codex manifests can preload a browser-access requirement; the launcher preserves that preload and inherits any host environment provided by its parent. If no browser-access host is available, verification reports the error and `--require-browser` fails. Auto-approving elicitation does not create browser-host grants or bypass organization policy.
 
+## Skydive
+
+[Skydive](https://openai.com/index/meet-skydive/) is OpenAI's desktop agent. The ChatGPT app installs it at `~/.codex/skydive/Skydive.app` (bundle ID `com.openai.sky.dive`) the first time you open it. A copy also ships inside the ChatGPT app at `Contents/Resources/Skydive.app`. Skydive runs its own realtime model and does its own clicking and typing. It is not an MCP server.
+
+```mermaid
+flowchart LR
+  Droid[Factory Droid] -- stdio MCP --> Server[skydive-server.mjs]
+  Server -- one process per call, JSON on stdout --> Bridge[skydive-bridge]
+  Bridge -- Accessibility + keyboard events --> Launcher[Skydive launcher]
+  Bridge -- window capture + Vision OCR --> Notes[Skydive note overlays]
+```
+
+### No programmatic interface
+
+Skydive exposes no API that accepts a task:
+
+- Its TCP listeners carry WebRTC media.
+- Its task database is encrypted.
+- The local settings socket it shares with the ChatGPT app is token-authenticated and only handles settings, stop, launcher state, sign-in, and handoff. It does not accept prompts.
+
+So the bridge uses the same surface a person uses, which is the launcher panel titled "Skydive Launcher". Its Accessibility tree contains:
+
+- an `AXTextArea` described as "Instructions";
+- buttons such as "Stop Skydive", "Mute microphone", "Unmute microphone", "Cancel voice connection", and "Continue" (shown at a usage pause);
+- a "Working" element, which is present while Skydive runs a task.
+
+The Session menu's "Stop Skydive" item is enabled while a session is connected.
+
+### Submitting a task
+
+Setting the text area's `AXValue` or `AXSelectedText` updates what the field shows but not the composer's internal draft, so pressing Return submits nothing. Posting events to Skydive's process is ignored too. The bridge therefore takes these steps:
+
+1. Makes Skydive frontmost (`AXFrontmost`), raises the launcher, and focuses the Instructions field.
+2. Confirms that the application's `AXFocusedUIElement` is that field.
+3. Types the task as HID keyboard events with Unicode payloads and no modifier flags. It re-checks focus before every character.
+4. Checks that the field holds exactly the task, then sends Return.
+
+If focus is lost or the text doesn't match, it clears the field and tries again once. Line breaks in a task become spaces, because Return submits.
+
+Skydive accepts a task when the field clears and the "Working" indicator appears, usually within half a second. The task is done when "Working" has been gone for 2.5 seconds. A usage pause that appears after submitting is continued automatically. On timeout or cancellation (`SIGTERM`), the bridge presses "Stop Skydive" and waits for "Working" to clear. A file lock keeps two bridges from driving the launcher at once, and the MCP server also queues its own calls.
+
+### Reading the result
+
+Skydive answers by drawing notes and annotations into full-screen transparent overlay windows that carry no Accessibility text. Before submitting, the bridge records the text already on screen. After the task, it does the following:
+
+1. Captures each Skydive overlay window with `screencapture -l` and runs Vision text recognition on it. It composites each capture onto both black and white backgrounds, because some notes are white text with no backing card.
+2. Polls for up to 4 seconds, because a note can fade in after "Working" clears.
+3. Returns only text that is new compared with the baseline.
+
+It also takes a full screenshot, downsized to 1600 px. The MCP server returns that screenshot as an image and deletes the temporary files.
+
+When a completed task leaves Skydive's launcher frontmost, the bridge gives focus back to the app that had it, which is usually the terminal running Droid.
+
+### Permissions
+
+The bridge runs as a child of Droid, so macOS checks Accessibility (for reading the launcher and posting keys) and Screen Recording (for reading notes) against the app that runs Droid. `skydive_status` reports both, along with whether Skydive is installed and whether its setup is complete (`skydive.onboardingStep` in the `com.openai.sky.dive` defaults).
+
+### Build and updates
+
+The installer compiles `runtime/skydive-bridge.swift` with `xcrun swiftc -O` into `~/.factory/codex-computer-use/skydive-bridge`. It records the source's SHA-256 next to the binary and skips the build when the source is unchanged. Before it runs `xcrun`, it checks `xcode-select -p`, because on a Mac without the Command Line Tools `xcrun` opens an install dialog instead of failing. The `skydive` entry's `SKYDIVE_RUNTIME_VERSION` is a fingerprint of the server and helper sources, so an upgrade makes Droid reconnect. Skydive and ChatGPT app updates need nothing from you, because the helper finds Skydive by its managed path and bundle ID each time it runs.
 ## Updates
 
 - **Codex app updates:** nothing to do. The launcher looks up the server definition each time it starts.
 - **Codex app moved or renamed:** run the install command again. The `mcp.json` entry stores the app path because Droid needs a fixed `command` to run.
-- **New versions of this repo or local edits:** run the install command again. It copies the launcher into `~/.factory/codex-computer-use/` and rewrites `mcp.json`, which [Droid watches for changes](https://docs.factory.com/harness/mcp#configuration-file). The `CODEX_CU_RUNTIME_VERSION` environment value is a SHA-256 of the installed runtime files. It changes on runtime upgrades to ensure the server configuration differs, even when all paths stay the same. Reinstalling identical runtime bytes keeps the fingerprint stable. Editing the checkout alone does not update a running server. Reconnection resets the persistent JavaScript REPL; if tools remain stale, reconnect through `/mcp` or start a new session.
+- **New versions of this repo or local edits:** run the install command again. It copies the launcher and the Skydive server into `~/.factory/codex-computer-use/`, rebuilds the Skydive helper when its source changed, and rewrites `mcp.json`, which [Droid watches for changes](https://docs.factory.com/harness/mcp#configuration-file). The `CODEX_CU_RUNTIME_VERSION` environment value is a SHA-256 of the installed runtime files. It changes on runtime upgrades to ensure the server configuration differs, even when all paths stay the same. Reinstalling identical runtime bytes keeps the fingerprint stable. Editing the checkout alone does not update a running server. Reconnection resets the persistent JavaScript REPL; if tools remain stale, reconnect through `/mcp` or start a new session.
 
 ## The curl installer
 

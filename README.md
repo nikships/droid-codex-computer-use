@@ -4,7 +4,7 @@
 
 # droid-codex-computer-use
 
-**Let Factory Droid control your Mac with the Computer Use tool from the Codex app.**<br/>
+**Let Factory Droid control your Mac with the Codex app's Computer Use tool and OpenAI's Skydive agent.**<br/>
 One command to install. No approval forms. No hand-edited paths.
 
 [![Stars](https://img.shields.io/github/stars/nikships/droid-codex-computer-use?style=for-the-badge&labelColor=020202&color=EE6018&logo=github)](https://github.com/nikships/droid-codex-computer-use/stargazers)
@@ -26,12 +26,23 @@ nodeRepl.createElicitation is unavailable because the MCP client does not suppor
 
 This repo installs a small launcher between Droid and the Codex server that fixes that error. It finds the Codex app on your machine, so you don't need to edit any paths by hand.
 
+It also installs a **Skydive** MCP server. [Skydive](https://openai.com/index/meet-skydive/) is the computer-use agent in the ChatGPT desktop app. You give it a goal in plain language, and it works the mouse and keyboard until the job is done. Skydive has no API, so this repo includes a small native helper that types the task into Skydive's launcher, waits for Skydive to finish, and reads back the notes Skydive shows on screen. Droid gets three tools:
+
+| Tool | What it does |
+|------|--------------|
+| `skydive_run` | Hands Skydive a task, waits until it finishes, and returns the notes it showed plus a screenshot. Cancelling the call stops Skydive. |
+| `skydive_status` | Reports whether Skydive is installed, set up, permitted, and busy. Does not touch the screen. |
+| `skydive_stop` | Stops whatever Skydive is doing. |
+
+Use `computer-use` when Droid should drive apps step by step itself. Use `skydive` when you want to hand off a whole desktop task.
+
 ## Requirements
 
 - macOS on Apple silicon or Intel.
 - The Codex desktop app, installed anywhere (it's usually `/Applications/ChatGPT.app` or `/Applications/Codex.app`).
 - Computer Use turned on in the Codex app at least once, with its macOS permissions granted. Codex installs a helper app at `~/.codex/computer-use/Codex Computer Use.app` and asks for Accessibility and Screen Recording access. Droid uses the same helper.
 - Factory Droid (the CLI or the Factory App).
+- For Skydive (optional): a ChatGPT desktop app that includes Skydive, with Skydive opened once from the ChatGPT sidebar and its setup finished. You also need the Xcode Command Line Tools (`xcode-select --install`) to build the helper, and Accessibility access for the app that runs Droid (your terminal or the Factory app). Screen Recording access for that app lets the helper read Skydive's on-screen notes. If any of this is missing, the installer sets up Computer Use and skips Skydive.
 
 You don't need your own Node.js. The scripts use the Node runtime that ships inside the Codex app.
 
@@ -46,9 +57,10 @@ That one command does everything:
 1. Downloads this repo to a temporary folder.
 2. Finds the Codex app and its Computer Use server on your machine.
 3. Copies the launcher to `~/.factory/codex-computer-use/`.
-4. Adds a `computer-use` server to `~/.factory/mcp.json`, after backing up the existing file.
-5. Starts the server the same way Droid does, to check that it works.
-6. Deletes the temporary folder.
+4. Finds Skydive and builds its helper with `swiftc` (skipped when Skydive or the Command Line Tools are missing).
+5. Adds `computer-use` and `skydive` servers to `~/.factory/mcp.json`, after backing up the existing file.
+6. Starts each server the same way Droid does, to check that it works.
+7. Deletes the temporary folder.
 
 A good run ends like this:
 
@@ -60,8 +72,11 @@ ok  server started and initialized
 ok  tools: js, js_add_node_module_dir, js_reset, turn_ended
 ok  computer surface: 30 apps visible
 ok  browser surface: 1 browser(s) visible
+ok  skydive server started; tools: skydive_run, skydive_status, skydive_stop
+ok  skydive 26.1214.1002552 installed and set up; Accessibility granted
 
 Computer Use is ready for Droid.
+Skydive is ready for Droid.
 ```
 
 Droid reloads `mcp.json` automatically, so the tools show up in your current session. If they don't, run `/mcp` in Droid or start a new session.
@@ -74,6 +89,12 @@ Then try it in Droid:
 
 Droid opens Calculator, switches to Scientific mode, and shows `√(π) = 1.77245385`.
 
+> Ask Skydive what the capital of Japan is, and have it show the answer as an on-screen note.
+
+Droid calls `skydive_run`, Skydive shows a `Tokyo` note, and Droid gets `Tokyo` back as text.
+
+Skydive works on the real screen. While it runs, it moves the pointer and types, and its launcher takes keyboard focus for a moment while the task is typed in. Skydive runs one task at a time, and each task counts toward your ChatGPT plan's weekly Skydive usage.
+
 > [!TIP]
 > If this saved you some digging, [star the repo](https://github.com/nikships/droid-codex-computer-use/stargazers) so other Droid users can find it.
 
@@ -83,7 +104,9 @@ Droid opens Calculator, switches to Scientific mode, and shows `√(π) = 1.7724
 |------|---------|
 | `~/.factory/codex-computer-use/launcher.mjs` | The MCP launcher Droid starts. |
 | `~/.factory/codex-computer-use/codex.mjs` | Finds the Codex app and its server definition. |
-| `~/.factory/mcp.json` | Gets a `computer-use` entry. A timestamped backup is made first. |
+| `~/.factory/codex-computer-use/skydive-server.mjs` | The Skydive MCP server Droid starts. |
+| `~/.factory/codex-computer-use/skydive-bridge` | Native helper, compiled from `runtime/skydive-bridge.swift`, that drives Skydive's launcher. |
+| `~/.factory/mcp.json` | Gets `computer-use` and `skydive` entries. A timestamped backup is made first. |
 
 The `mcp.json` entry looks like this, with your own paths filled in:
 
@@ -104,7 +127,9 @@ The `mcp.json` entry looks like this, with your own paths filled in:
 }
 ```
 
-Pass `--print` to see the exact entry for your machine without changing anything:
+The `skydive` entry runs `skydive-server.mjs` with the same bundled Node, sets `CODEX_HOME` and a `SKYDIVE_RUNTIME_VERSION` fingerprint, and allows 1,900,000 ms per call, because a Skydive task can run for up to 30 minutes.
+
+Pass `--print` to see the exact entries for your machine without changing anything:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/main/install.sh | sh -s -- --print
@@ -125,6 +150,9 @@ curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/m
 | `--force` | Replace an existing entry with the same name that this tool didn't create. |
 | `--no-verify` | Skip the connection check after installing. |
 | `--name <name>` | Use a different server name (default `computer-use`). |
+| `--skydive-name <name>` | Use a different name for the Skydive server (default `skydive`). |
+| `--no-skydive` | Don't install or update the Skydive server. |
+| `--skydive-app <path>` | Use this Skydive app instead of auto-detecting it. |
 | `--codex-app <path>` | Use this Codex app instead of auto-detecting it. |
 | `--codex-home <path>` | Non-default Codex data folder (default `~/.codex`). |
 | `--factory-dir <path>` | Non-default Factory config folder (default `~/.factory`). |
@@ -138,6 +166,15 @@ curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/m
 ```
 
 The check warns when no browsers are connected, even if desktop control works. Use `./verify.sh --require-browser` to fail unless browser control is available, or `--timeout-ms 30000` to limit each check request to 30 seconds.
+
+To check Skydive on its own, or to have it run a real task through the installed entry:
+
+```sh
+./verify.sh --skydive-only
+./verify.sh --skydive-only --skydive-task "Open Calculator and calculate 37 times 3"
+```
+
+Without `--skydive-only`, `--require-skydive`, or `--skydive-task`, a Skydive server that isn't ready only produces warnings.
 
 For a deeper, repeatable desktop stress check:
 
@@ -164,11 +201,25 @@ The launcher reads the server definition each time it starts. It prefers the one
 
 Node preload flags such as `--import` are preserved. Large image responses use backpressure and are flushed before exit; disconnected clients trigger bounded server shutdown. The launcher never automatically replays a tool call, so a timeout cannot silently duplicate clicks or typing.
 
+### Skydive
+
+Skydive has no programmatic interface. Its launcher only accepts real keystrokes: setting the text field through Accessibility changes what you see, but Skydive does not submit it. For each `skydive_run` call, `skydive-bridge` does the following:
+
+1. Opens Skydive if needed and makes sure its launcher is showing.
+2. Mutes a live microphone so background speech can't turn into instructions.
+3. Clicks **Continue** if Skydive paused at a usage notice.
+4. Focuses the launcher's Instructions field and types the task as keyboard events. Before every character it checks that the field still has focus. It presses Return only once the field holds exactly the task.
+5. Waits for Skydive's **Working** indicator to clear, then reads Skydive's on-screen notes and takes a screenshot.
+6. Stops Skydive if the call times out or is cancelled.
+
+Skydive draws its notes into overlay windows that have no Accessibility text. The helper captures those windows and reads them with macOS text recognition (Vision). Only notes that weren't on screen before the task are returned. See [docs/how-it-works.md](docs/how-it-works.md#skydive) for details.
+
 ## Security
 
 - **Every form approval from this server is accepted automatically.** That includes using any app, recording computer audio, and running JavaScript in the server's REPL. Session-only persistence restrictions are respected. URL-based authentication is not completed automatically. Install this only if you want Droid to control your Mac without asking first.
 - Apps that Codex blocks outright, by organization policy or for safety reasons, stay blocked. Those blocks aren't approval prompts.
 - Droid's own tool permission checks still apply, based on your Droid autonomy level.
+- **Skydive acts on your real desktop as soon as Droid calls `skydive_run`.** No confirmation step sits between them other than Droid's own tool permission checks. The helper needs Accessibility access for the app that runs Droid, which also lets that app send keystrokes.
 - Saved app approvals live in `~/Library/Group Containers/2DC432GLL2.com.openai.sky.CUAService/Library/Application Support/Software/ComputerUseAppApprovals.json`. The Codex app shares this file. Delete it to clear every saved app approval.
 
 ## Troubleshooting
@@ -183,6 +234,11 @@ Node preload flags such as `--import` are preserved. Large image responses use b
 | Clicks or screenshots fail | Check System Settings > Privacy & Security, under Accessibility and Screen Recording, for `Codex Computer Use`. |
 | `SCStreamErrorDomain` / `-3811` / `-3812` | Capture failed inside the Codex macOS helper. Check Screen Recording access and an unlocked desktop. Re-observe the app before retrying; do not blindly replay clicks or typing. |
 | `js execution timed out; kernel reset` | JavaScript bindings were cleared. Rebind the app or tab and observe its current state. Earlier actions may already have happened. |
+| `Skydive skipped: Could not compile the Skydive helper` or `The Xcode Command Line Tools are not installed` | Install the Xcode Command Line Tools with `xcode-select --install`, then re-run the installer. |
+| `skydive_status` says Accessibility is not allowed | Grant Accessibility to the app that runs Droid (your terminal or the Factory app) in System Settings > Privacy & Security > Accessibility, then restart that app. |
+| `skydive_run` returns no notes | Ask Skydive to show the answer as an on-screen note, and check that the app running Droid has Screen Recording access. The screenshot is always returned. |
+| `typing_failed` | Another window kept taking keyboard focus while the task was typed. Retry when the desktop is idle. |
+| `Skydive did not accept the task` | Look at Skydive's launcher for a usage-limit or permission notice. |
 | `The browser access host is unavailable` | This Codex build requires its browser-access host. Auto-approving forms does not provide host-issued access grants. Desktop control remains independently usable. |
 
 ## Uninstall
@@ -191,7 +247,7 @@ Node preload flags such as `--import` are preserved. Large image responses use b
 curl -fsSL https://raw.githubusercontent.com/nikships/droid-codex-computer-use/main/uninstall.sh | sh
 ```
 
-This removes the `computer-use` entry from `~/.factory/mcp.json`, after a backup, and deletes `~/.factory/codex-computer-use/`. It leaves the shared app-approval file in place.
+This removes the `computer-use` and `skydive` entries from `~/.factory/mcp.json`, after a backup, and deletes `~/.factory/codex-computer-use/`. Pass `--keep-skydive` to remove only Computer Use. It leaves the shared app-approval file in place.
 
 If another named MCP entry still uses the installed launcher, its files are kept until that entry is removed too.
 
@@ -203,7 +259,7 @@ Run the dependency-free protocol and setup regression suite with the Codex-bundl
 ./scripts/run-node.sh --test tests/*.test.mjs
 ```
 
-These tests use isolated temporary configurations. For a real desktop smoke test, run `./verify.sh --app Calculator`; for screenshot and recovery coverage, run `./verify.sh --exercise --app Calculator --iterations 100`.
+These tests use isolated temporary configurations. The Skydive tests use a fake helper and a fake compiler, and they type-check the real helper source when the Command Line Tools are installed. For a real desktop smoke test, run `./verify.sh --app Calculator` or `./verify.sh --skydive-only --skydive-task "Open Calculator and calculate 37 times 3"`; for screenshot and recovery coverage, run `./verify.sh --exercise --app Calculator --iterations 100`.
 
 ## Project Structure
 
@@ -215,12 +271,15 @@ droid-codex-computer-use/
 │   └── how-it-works.md   # protocol details and design notes
 ├── runtime/
 │   ├── codex.mjs         # finds the Codex app and the server definition
-│   └── launcher.mjs      # the MCP launcher Droid starts
+│   ├── launcher.mjs      # the MCP launcher Droid starts
+│   ├── skydive-bridge.swift # native helper that drives Skydive's launcher
+│   └── skydive-server.mjs   # the Skydive MCP server Droid starts
 ├── scripts/
 │   ├── common.mjs        # shared helpers for the setup scripts
 │   ├── install.mjs
 │   ├── mcp-client.mjs    # bounded diagnostic client; does not auto-approve
 │   ├── run-node.sh       # runs scripts with Node from the Codex app
+│   ├── skydive.mjs       # finds Skydive and builds its helper
 │   ├── uninstall.mjs
 │   └── verify.mjs
 ├── install.sh            # works from a clone or piped from curl
@@ -232,7 +291,7 @@ droid-codex-computer-use/
 
 ## License
 
-[MIT](LICENSE). This project is not affiliated with OpenAI or Factory. It uses the Codex app's Computer Use runtime as installed on your machine and does not redistribute it.
+[MIT](LICENSE). This project is not affiliated with OpenAI or Factory. It uses the Codex app's Computer Use runtime and the Skydive app as installed on your machine and does not redistribute either.
 
 ## Star History
 

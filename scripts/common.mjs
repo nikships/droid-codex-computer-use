@@ -5,6 +5,9 @@ import path from "node:path";
 export const DEFAULT_SERVER_NAME = "computer-use";
 export const INSTALL_DIR_NAME = "codex-computer-use";
 export const LAUNCHER_FILE = "launcher.mjs";
+export const DEFAULT_SKYDIVE_NAME = "skydive";
+export const SKYDIVE_SERVER_FILE = "skydive-server.mjs";
+export const SKYDIVE_BRIDGE_FILE = "skydive-bridge";
 
 export function parseArgs(argv, spec) {
   const options = {};
@@ -59,3 +62,11 @@ export function writeJsonAtomic(file, data, mode = 0o600) {
 
 export const isOurEntry = (entry) =>
   Array.isArray(entry?.args) && entry.args.some((arg) => typeof arg === "string" && arg.includes(`${INSTALL_DIR_NAME}/${LAUNCHER_FILE}`));
+
+export const isOurSkydiveEntry = (entry) =>
+  Array.isArray(entry?.args) && entry.args.some((arg) => typeof arg === "string" && arg.includes(`${INSTALL_DIR_NAME}/${SKYDIVE_SERVER_FILE}`));
+
+/** Whether any MCP entry still runs a file from the install directory. */
+export const usesInstallDir = (servers, installDir) => Object.values(servers).some((server) =>
+  Array.isArray(server?.args) && server.args.some((arg) => typeof arg === "string" &&
+    [LAUNCHER_FILE, SKYDIVE_SERVER_FILE].some((file) => path.resolve(arg) === path.join(installDir, file))));

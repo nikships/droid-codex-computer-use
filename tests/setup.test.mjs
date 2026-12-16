@@ -62,7 +62,7 @@ test("reinstall preserves tool allowlists, timeouts, and user environment", (t) 
     unrelated: { command: "unchanged" },
   } });
   const result = spawnSync(process.execPath, [path.join(root, "scripts/install.mjs"),
-    "--codex-app", f.appPath, "--codex-home", f.home, "--factory-dir", f.factory], { encoding: "utf8" });
+    "--codex-app", f.appPath, "--codex-home", f.home, "--factory-dir", f.factory, "--no-skydive"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Server remains disabled. Skipping/);
   const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
@@ -100,7 +100,7 @@ test("runtime fingerprint is stable on reinstall and changes when either runtime
   }
   const install = () => {
     const r = spawnSync(process.execPath, [path.join(checkout, "scripts/install.mjs"),
-      "--codex-app", f.appPath, "--codex-home", f.home, "--factory-dir", f.factory, "--no-verify"], { encoding: "utf8" });
+      "--codex-app", f.appPath, "--codex-home", f.home, "--factory-dir", f.factory, "--no-verify", "--no-skydive"], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(fs.readFileSync(path.join(f.factory, "mcp.json"), "utf8"))
       .mcpServers["computer-use"].env.CODEX_CU_RUNTIME_VERSION;
