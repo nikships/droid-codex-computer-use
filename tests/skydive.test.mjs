@@ -27,14 +27,29 @@ if (command === "status") {
         running: true, working: false, version: "1.2.3", appPath: "/Fake/Skydive.app" });
 }
 if (command === "stop") out({ ok: true, status: "stopped", wasWorking: true, stopped: true });
+if (command === "frames") {
+  if (!fs.existsSync(flags.video)) out({ ok: false, error: { code: "unreadable_video", message: "not a video" } }, 1);
+  const frames = [];
+  for (let i = 0; i < Number(flags.count); i++) {
+    fs.writeFileSync(flags.prefix + "-" + i + ".jpg", "FRAME" + i);
+    frames.push({ path: flags.prefix + "-" + i + ".jpg", seconds: i * 2 });
+  }
+  out({ ok: true, durationSeconds: 9.5, frames });
+}
 if (command === "run") {
   if (mode === "denied") out({ ok: false, status: "error", error: { code: "accessibility_denied", message: "not trusted" } }, 1);
   if (mode === "garbage") { process.stdout.write("not json\\n"); process.exit(3); }
   const finish = () => {
     if (!flags["no-screenshot"]) fs.writeFileSync(flags.artifacts + "-screen.jpg", "JPEGDATA");
+    // Like Skydive asked to record itself: QuickTime saves under the requested name.
+    const name = flags.task.match(/save the video to the Desktop with the name (.+)\.$/)?.[1];
+    if (name && process.env.SKYDIVE_RECORDINGS_DIR && mode !== "no-video") {
+      fs.writeFileSync(process.env.SKYDIVE_RECORDINGS_DIR + "/" + name + ".mov", "MOVIE");
+      fs.writeFileSync(process.env.SKYDIVE_RECORDINGS_DIR + "/Screen Recording raw.mov", "RAW");
+    }
     log("end");
-    out({ ok: true, status: "completed", task: flags.task, durationMs: 1500, notes: ["9 × 9 = 81"],
-      launcherMessages: [], actions: ["muted microphone"], screenRecordingAllowed: true,
+    out({ ok: true, status: "completed", task: flags.task, durationMs: 1500,
+      launcherMessages: ["Check Hacker News"], actions: ["muted microphone"], screenRecordingAllowed: true,
       ...(flags["no-screenshot"] ? {} : { screenshot: flags.artifacts + "-screen.jpg" }) });
   };
   if (mode === "slow") {
@@ -62,7 +77,8 @@ async function server(t, { mode = "ok", bridgePath, env = {} } = {}) {
   const f = fixture(t);
   const fake = fakeBridge(f);
   const child = spawn(process.execPath, [path.join(root, "runtime/skydive-server.mjs")], {
-    env: { ...process.env, SKYDIVE_BRIDGE_PATH: bridgePath ?? fake.bridge, FAKE_MODE: mode, FAKE_LOG: fake.logFile, TMPDIR: f.dir, ...env },
+    env: { ...process.env, SKYDIVE_BRIDGE_PATH: bridgePath ?? fake.bridge, FAKE_MODE: mode, FAKE_LOG: fake.logFile, TMPDIR: f.dir,
+      SKYDIVE_RECORDINGS_DIR: path.join(f.dir, "Desktop"), SKYDIVE_RECORDING_WAIT_MS: "3000", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const lines = readline.createInterface({ input: child.stdout });
@@ -109,27 +125,67 @@ test("negotiates the protocol and lists the Skydive tools", { timeout: 5000 }, a
   const future = (await s.request("initialize", { protocolVersion: "2099-01-01" }).response).result;
   assert.equal(future.protocolVersion, "2025-06-18");
   const tools = (await s.request("tools/list").response).result.tools;
-  assert.deepEqual(tools.map((tool) => tool.name), ["skydive_run", "skydive_status", "skydive_stop"]);
+  assert.deepEqual(tools.map((tool) => tool.name), ["skydive_run", "skydive_video_frames", "skydive_status", "skydive_stop"]);
   assert.deepEqual(tools[0].inputSchema.required, ["task"]);
   assert.equal((await s.request("ping").response).result.constructor, Object);
   assert.equal((await s.request("resources/list").response).error.code, -32601);
   assert.equal((await s.request("tools/call", { name: "nope", arguments: {} }).response).error.code, -32602);
 });
 
-test("runs a task and returns notes, a screenshot, and raw details", { timeout: 5000 }, async (t) => {
+test("runs a task and returns a screenshot and raw details", { timeout: 5000 }, async (t) => {
   const s = await server(t);
-  const result = await s.call("skydive_run", { task: "  What is 9 times 9?\nShow a note.  ", timeout_seconds: 42 });
+  const result = await s.call("skydive_run", { task: "  Open Hacker News\nand read the top story.  ", timeout_seconds: 42 });
   assert.equal(result.isError, false);
-  assert.match(result.content[0].text, /finished the task in 1\.5s/);
-  assert.match(result.content[0].text, /- 9 × 9 = 81/);
-  assert.match(result.content[0].text, /Before the task: muted microphone/);
-  assert.deepEqual(result.content[1], { type: "image", mimeType: "image/jpeg", data: Buffer.from("JPEGDATA").toString("base64") });
-  const details = JSON.parse(result.content[2].text.replace(/^Details: /, ""));
+  assert.match(result.content[0].text, /ended its session after 1\.5s/);
+  assert.match(result.content[0].text, /task title: Check Hacker News/);
+  assert.match(result.content[0].text, /Bridge actions: muted microphone/);
+  assert.equal(result.content[1].text, "Screen after the task:");
+  assert.deepEqual(result.content[2], { type: "image", mimeType: "image/jpeg", data: Buffer.from("JPEGDATA").toString("base64") });
+  const details = JSON.parse(result.content.at(-1).text.replace(/^Details: /, ""));
   assert.equal(details.screenshot, undefined, "artifact paths are not leaked after cleanup");
   const run = events(s.logFile).find((event) => event.command === "run");
-  assert.equal(run.flags.task, "What is 9 times 9?\nShow a note.");
+  assert.equal(run.flags.task, "Open Hacker News\nand read the top story.");
   assert.equal(run.flags.timeout, "42");
   assert.ok(!fs.existsSync(path.dirname(run.flags.artifacts)), "the per-call artifact folder is removed");
+});
+
+test("asks Skydive to record itself and returns the recording with keyframes", { timeout: 10000 }, async (t) => {
+  const s = await server(t);
+  fs.mkdirSync(path.join(s.f.dir, "Desktop"));
+  fs.writeFileSync(path.join(s.f.dir, "Desktop", "old.mov"), "OLD");
+  fs.utimesSync(path.join(s.f.dir, "Desktop", "old.mov"), 1, 1);
+  const result = await s.call("skydive_run", { task: "Open Hacker News.", record_video: true, video_name: "hn-demo", video_frames: 3 });
+  assert.equal(result.isError, false, JSON.stringify(result));
+  const run = events(s.logFile).find((event) => event.command === "run");
+  assert.match(run.flags.task, /^Record your screen while you work\. First start a screen recording of the entire screen with QuickTime Player\. Then do this task: Open Hacker News\. When the task is finished, stop the screen recording and save the video to the Desktop with the name hn-demo\.$/);
+  const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+  assert.ok(text.includes(`recording: ${path.join(s.f.dir, "Desktop", "hn-demo.mov")} (0.0 MB, 9.5s)`), text);
+  assert.match(text, /Other new videos: .*Screen Recording raw\.mov/);
+  assert.doesNotMatch(text, /old\.mov/, "videos from before the task are ignored");
+  const images = result.content.filter((item) => item.type === "image").map((item) => Buffer.from(item.data, "base64").toString());
+  assert.deepEqual(images, ["FRAME0", "FRAME1", "FRAME2", "JPEGDATA"]);
+  const details = JSON.parse(result.content.at(-1).text.replace(/^Details: /, ""));
+  assert.equal(details.video.path, path.join(s.f.dir, "Desktop", "hn-demo.mov"));
+});
+
+test("reports a missing recording without failing the task", { timeout: 10000 }, async (t) => {
+  const s = await server(t, { mode: "no-video" });
+  fs.mkdirSync(path.join(s.f.dir, "Desktop"));
+  const result = await s.call("skydive_run", { task: "Open Hacker News.", record_video: true });
+  assert.equal(result.isError, false);
+  assert.match(result.content.map((item) => item.text ?? "").join("\n"), /No screen recording was found/);
+});
+
+test("returns keyframes from any video", { timeout: 5000 }, async (t) => {
+  const s = await server(t);
+  const video = s.f.write(path.join(s.f.dir, "clip.mp4"), "MOVIE");
+  const result = await s.call("skydive_video_frames", { path: video, count: 2 });
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.match(result.content[0].text, /9\.5s, 2 keyframes/);
+  assert.deepEqual(result.content.filter((item) => item.type === "image").length, 2);
+  for (const args of [{ path: path.join(s.f.dir, "missing.mov") }, { path: video, count: 13 }, { path: path.join(s.f.dir, "notes.txt") }]) {
+    assert.equal((await s.call("skydive_video_frames", args)).isError, true, JSON.stringify(args));
+  }
 });
 
 test("can skip the screenshot", { timeout: 5000 }, async (t) => {
@@ -142,8 +198,9 @@ test("can skip the screenshot", { timeout: 5000 }, async (t) => {
 
 test("validates arguments before touching Skydive", { timeout: 5000 }, async (t) => {
   const s = await server(t);
-  for (const args of [{}, { task: "   " }, { task: "x".repeat(4001) }, { task: "ok", timeout_seconds: 4 },
-    { task: "ok", timeout_seconds: 1801 }, { task: "ok", timeout_seconds: 2.5 }]) {
+  for (const args of [{}, { task: "   " }, { task: "x".repeat(3501) }, { task: "ok", timeout_seconds: 4 },
+    { task: "ok", timeout_seconds: 1801 }, { task: "ok", timeout_seconds: 2.5 }, { task: "ok", video_frames: 13 },
+    { task: "ok", record_video: true, video_name: "a/b" }]) {
     const result = await s.call("skydive_run", args);
     assert.equal(result.isError, true, JSON.stringify(args));
   }
@@ -346,16 +403,15 @@ function verifySkydive(t, mode, flags = [], { entry = true } = {}) {
 test("verify reports a ready Skydive server", (t) => {
   const r = verifySkydive(t, "ok");
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /ok  skydive server started; tools: skydive_run, skydive_status, skydive_stop/);
+  assert.match(r.stdout, /ok  skydive server started; tools: skydive_run, skydive_video_frames, skydive_status, skydive_stop/);
   assert.match(r.stdout, /ok  skydive 1\.2\.3 installed and set up/);
   assert.match(r.stdout, /Skydive is ready for Droid/);
 });
 
-test("verify can hand Skydive a real task and print its notes", (t) => {
-  const r = verifySkydive(t, "ok", ["--skydive-task", "What is 9 times 9?"]);
+test("verify can hand Skydive a real task", (t) => {
+  const r = verifySkydive(t, "ok", ["--skydive-task", "Open Hacker News."]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /ok  skydive finished the task in 1\.5s/);
-  assert.match(r.stdout, /note: 9 × 9 = 81/);
+  assert.match(r.stdout, /ok  skydive ended its session after 1\.5s \(task: Check Hacker News\)/);
 });
 
 test("verify fails when a required Skydive is not ready or missing", (t) => {

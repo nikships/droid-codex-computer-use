@@ -104,7 +104,7 @@ flowchart LR
   Droid[Factory Droid] -- stdio MCP --> Server[skydive-server.mjs]
   Server -- one process per call, JSON on stdout --> Bridge[skydive-bridge]
   Bridge -- Accessibility + keyboard events --> Launcher[Skydive launcher]
-  Bridge -- window capture + Vision OCR --> Notes[Skydive note overlays]
+  Bridge -- AVFoundation --> Frames[Keyframes from Skydive's recording]
 ```
 
 ### No programmatic interface
@@ -119,7 +119,8 @@ So the bridge uses the same surface a person uses, which is the launcher panel t
 
 - an `AXTextArea` described as "Instructions";
 - buttons such as "Stop Skydive", "Mute microphone", "Unmute microphone", "Cancel voice connection", and "Continue" (shown at a usage pause);
-- a "Working" element, which is present while Skydive runs a task.
+- a "Working" element, which is present while Skydive is thinking;
+- a static text with the task title Skydive gave the session (for example "Record Hacker News demo").
 
 The Session menu's "Stop Skydive" item is enabled while a session is connected.
 
@@ -132,25 +133,35 @@ Setting the text area's `AXValue` or `AXSelectedText` updates what the field sho
 3. Types the task as HID keyboard events with Unicode payloads and no modifier flags. It re-checks focus before every character.
 4. Checks that the field holds exactly the task, then sends Return.
 
-If focus is lost or the text doesn't match, it clears the field and tries again once. Line breaks in a task become spaces, because Return submits.
+Line breaks in a task become spaces, because Return submits. The bridge makes up to three attempts, and each failure is recorded in `typingIssues`:
 
-Skydive accepts a task when the field clears and the "Working" indicator appears, usually within half a second. The task is done when "Working" has been gone for 2.5 seconds. A usage pause that appears after submitting is continued automatically. On timeout or cancellation (`SIGTERM`), the bridge presses "Stop Skydive" and waits for "Working" to clear. A file lock keeps two bridges from driving the launcher at once, and the MCP server also queues its own calls.
+1. Types into the launcher as it is.
+2. If the launcher will not take keyboard focus, opens Skydive again and retries.
+3. If it still won't, restarts Skydive (when it is not working) and retries.
 
-### Reading the result
+The restart exists because Skydive can get stuck frontmost with no element holding keyboard focus. In that state Accessibility focus changes, real clicks, and reopening the app all fail, and only a restart brings the field back. When Skydive is not running, the bridge opens it once and waits up to 45 seconds for the launcher, which Skydive shows by itself on launch. A reopen event (a second `open`, like a Dock click) shows a hidden launcher, but one that arrives while Skydive is still starting makes Skydive quit. So the bridge only sends a reopen once Skydive has finished launching and has been running for 5 seconds.
 
-Skydive answers by drawing notes and annotations into full-screen transparent overlay windows that carry no Accessibility text. Before submitting, the bridge records the text already on screen. After the task, it does the following:
+Skydive accepts a task when the field clears or the "Working" indicator appears, usually within half a second. The "Working" indicator alone does not show when a task is done: during a long task it disappears while Skydive is still connected and acting. The bridge treats the task as done once neither "Working" nor a connected session (the enabled "Stop Skydive" menu item) has been seen for 2.5 seconds. Because the session can connect a moment after acceptance, an idle reading only counts after Skydive was seen busy or 10 seconds have passed. A usage pause is continued automatically. On timeout or cancellation (`SIGTERM`), the bridge stops Skydive. A file lock keeps two bridges from driving the launcher at once, and the MCP server also queues its own calls.
 
-1. Captures each Skydive overlay window with `screencapture -l` and runs Vision text recognition on it. It composites each capture onto both black and white backgrounds, because some notes are white text with no backing card.
-2. Polls for up to 4 seconds, because a note can fade in after "Working" clears.
-3. Returns only text that is new compared with the baseline.
+`completed` means Skydive's session ended. Skydive has no result channel, so it does not mean the task succeeded.
 
-It also takes a full screenshot, downsized to 1600 px. The MCP server returns that screenshot as an image and deletes the temporary files.
+### Results and recordings
+
+After the task, the bridge takes a full screenshot with `screencapture`, downsized to 1600 px. The MCP server returns it as an image, along with the task title Skydive showed, and deletes the temporary files.
+
+With `record_video`, the MCP server asks Skydive to record itself. It wraps the task like this:
+
+> Record your screen while you work. First start a screen recording of the entire screen with QuickTime Player. Then do this task: … When the task is finished, stop the screen recording and save the video to the Desktop with the name skydive-20261216-142233.
+
+Skydive drives QuickTime Player itself, so the video shows exactly what Skydive saw and did. After the session ends, the server looks for `.mov`, `.mp4`, and `.m4v` files created after the task started. It checks the screenshot save location, Desktop, Movies, Documents, and Downloads (or the folders in `SKYDIVE_RECORDINGS_DIR`). It waits up to 25 seconds for a file whose size has stopped changing, and prefers the one with the requested name. The bridge's `frames` command then pulls evenly spaced keyframes, including the last frame, with `AVAssetImageGenerator`. The server returns the video's path, size, and duration, the keyframes as images, and any other new videos it found. `skydive_video_frames` runs the same extraction on any video.
+
+A recording depends on Skydive following the instructions. If no new video appears, the task result still comes back, with a note that no recording was found.
 
 When a completed task leaves Skydive's launcher frontmost, the bridge gives focus back to the app that had it, which is usually the terminal running Droid.
 
 ### Permissions
 
-The bridge runs as a child of Droid, so macOS checks Accessibility (for reading the launcher and posting keys) and Screen Recording (for reading notes) against the app that runs Droid. `skydive_status` reports both, along with whether Skydive is installed and whether its setup is complete (`skydive.onboardingStep` in the `com.openai.sky.dive` defaults).
+The bridge runs as a child of Droid, so macOS checks Accessibility (for reading the launcher and posting keys) and Screen Recording (for the after-task screenshot) against the app that runs Droid. `skydive_status` reports both, along with whether Skydive is installed and whether its setup is complete (`skydive.onboardingStep` in the `com.openai.sky.dive` defaults).
 
 ### Build and updates
 

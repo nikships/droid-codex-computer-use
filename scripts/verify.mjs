@@ -19,7 +19,7 @@ Options:
   --skydive-name <name>  Skydive MCP server name (default: ${DEFAULT_SKYDIVE_NAME}); checked when present
   --skydive-only         Check only the Skydive server
   --require-skydive      Fail unless the Skydive server is installed and ready
-  --skydive-task <task>  Also hand this task to Skydive and report its notes (implies
+  --skydive-task <task>  Also hand this task to Skydive and report how it ended (implies
                          --require-skydive). Skydive takes over the mouse and keyboard
   --factory-dir <path>   Factory config directory (default: $FACTORY_HOME or ~/.factory)
   --app <name>           Also attach to this macOS app (for example "Calculator"),
@@ -312,7 +312,7 @@ async function verifySkydive() {
     }
     console.log(`ok  skydive${status.version ? ` ${status.version}` : ""} installed and set up; Accessibility granted`);
     if (!status.screenRecordingAllowed) {
-      console.log("warn skydive: Screen Recording is not granted to the app running Droid, so Skydive's on-screen notes and screenshots cannot be read.");
+      console.log("warn skydive: Screen Recording is not granted to the app running Droid, so screenshots after tasks are unavailable.");
     }
 
     const task = options["skydive-task"];
@@ -321,8 +321,8 @@ async function verifySkydive() {
         Math.max(timeoutMs, 400_000));
       const result = details(run);
       if (run.isError || result?.status !== "completed") fail(`skydive_run: ${textOf(run).slice(0, 1500)}`);
-      console.log(`ok  skydive finished the task in ${(result.durationMs / 1000).toFixed(1)}s`);
-      for (const note of result.notes ?? []) console.log(`    note: ${note}`);
+      const title = result.launcherMessages?.length ? ` (task: ${result.launcherMessages.join(" | ")})` : "";
+      console.log(`ok  skydive ended its session after ${(result.durationMs / 1000).toFixed(1)}s${title}`);
       if (!run.content.some((item) => item.type === "image" && item.data)) {
         console.log("warn skydive: no screenshot was returned");
       }

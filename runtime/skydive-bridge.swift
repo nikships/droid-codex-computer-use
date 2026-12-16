@@ -8,18 +8,16 @@
 // not that state). So the task text is typed as keyboard events, guarded by a
 // live focus check before every character, and Return is sent only after the
 // field is verified to hold exactly the task.
+import AVFoundation
 import AppKit
 import ApplicationServices
+import CoreMedia
 import Foundation
-import Vision
 
 let bundleID = "com.openai.sky.dive"
 let launcherTitle = "Skydive Launcher"
-let backdropTitle = "Skydive composer backdrop"
 
 // MARK: - Output
-
-var jsonOut: [String: Any] = [:]
 
 func emit(_ object: [String: Any], code: Int32 = 0) -> Never {
   let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -184,10 +182,12 @@ func skydiveAppURL() -> URL? {
   return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
 }
 
-func runningPid() -> pid_t? {
+func runningApp() -> NSRunningApplication? {
   NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-    .first { !$0.isTerminated && kill($0.processIdentifier, 0) == 0 }?.processIdentifier
+    .first { !$0.isTerminated && kill($0.processIdentifier, 0) == 0 }
 }
+
+func runningPid() -> pid_t? { runningApp()?.processIdentifier }
 
 func defaultsValue(_ key: String) -> String? {
   CFPreferencesAppSynchronize(bundleID as CFString)
@@ -242,94 +242,19 @@ func postKey(_ code: CGKeyCode, unicode: [UniChar]? = nil) {
 
 /// Types `text` into the Instructions field. Focus is re-checked before every
 /// character so a window that steals focus never receives the task text.
+var typingIssues: [String] = []
+
 func guardedType(_ sky: Skydive, _ text: String) -> Bool {
-  for character in text {
-    if !sky.instructionsFocused && !sky.acquireFocus() { return false }
+  for (offset, character) in text.enumerated() {
+    if !sky.instructionsFocused && !sky.acquireFocus() {
+      let front = NSWorkspace.shared.frontmostApplication
+      typingIssues.append("lost focus after \(offset) of \(text.count) characters (frontmost: \(front?.localizedName ?? "unknown"))")
+      return false
+    }
     postKey(0, unicode: Array(String(character).utf16))
     usleep(2_000)
   }
   return true
-}
-
-// MARK: - Overlay notes
-
-struct Note: Hashable {
-  let text: String
-  let key: String
-}
-
-func overlayWindowIDs(pid: pid_t) -> [CGWindowID] {
-  guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return [] }
-  return list.compactMap { info in
-    guard (info[kCGWindowOwnerPID as String] as? Int32) == pid else { return nil }
-    let name = info[kCGWindowName as String] as? String ?? ""
-    guard name != launcherTitle && name != backdropTitle else { return nil }
-    return (info[kCGWindowNumber as String] as? NSNumber).map { CGWindowID($0.uint32Value) }
-  }
-}
-
-/// Flattens a transparent capture onto a solid background. Skydive draws some
-/// notes as dark text on a light card and others as bare white text, so each
-/// capture is recognized on both a black and a white background.
-func flatten(_ image: CGImage, gray: CGFloat) -> CGImage? {
-  guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-  let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-  context.setFillColor(CGColor(gray: gray, alpha: 1))
-  context.fill(rect)
-  context.draw(image, in: rect)
-  return context.makeImage()
-}
-
-func recognize(_ image: CGImage) -> [(text: String, box: CGRect)] {
-  var out: [(String, CGRect)] = []
-  for gray in [CGFloat(0), CGFloat(1)] {
-    guard let flat = flatten(image, gray: gray) else { continue }
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = true
-    try? VNImageRequestHandler(cgImage: flat).perform([request])
-    for observation in request.results ?? [] {
-      guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.3 else { continue }
-      let text = candidate.string.trimmingCharacters(in: .whitespaces)
-      guard !text.isEmpty else { continue }
-      if !out.contains(where: { $0.0 == text && $0.1.intersects(observation.boundingBox) }) {
-        out.append((text, observation.boundingBox))
-      }
-    }
-  }
-  return out
-}
-
-/// Captures each Skydive overlay window and recognizes its text. Skydive draws
-/// notes and annotations into these transparent windows; they carry no
-/// accessibility text.
-func readNotes(pid: pid_t, saveTo: String? = nil) -> (notes: [Note], images: [String]) {
-  var notes: [Note] = []
-  var images: [String] = []
-  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("skydive-bridge-\(getpid())")
-  try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-  defer { if saveTo == nil { try? FileManager.default.removeItem(at: dir) } }
-  for (index, id) in overlayWindowIDs(pid: pid).enumerated() {
-    let file = dir.appendingPathComponent("overlay-\(id).png")
-    guard run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(id), file.path]) == 0,
-          let image = NSImage(contentsOf: file),
-          let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
-    var found = false
-    for item in recognize(cg) {
-      let key = "\(id):\(Int(item.box.midX * 50)):\(Int(item.box.midY * 50)):\(item.text)"
-      notes.append(Note(text: item.text, key: key))
-      found = true
-    }
-    if found, let saveTo {
-      let target = "\(saveTo)-\(index).png"
-      try? FileManager.default.removeItem(atPath: target)
-      if (try? FileManager.default.moveItem(atPath: file.path, toPath: target)) != nil { images.append(target) }
-    }
-  }
-  if saveTo != nil { try? FileManager.default.removeItem(at: dir) }
-  return (notes, images)
 }
 
 func screenshot(to path: String) -> String? {
@@ -338,6 +263,50 @@ func screenshot(to path: String) -> String? {
   return FileManager.default.fileExists(atPath: path) ? path : nil
 }
 
+// MARK: - Video keyframes
+func videoDuration(_ url: URL) -> Double {
+  let done = DispatchSemaphore(value: 0)
+  var seconds = Double.nan
+  Task.detached {
+    if let duration = try? await AVURLAsset(url: url).load(.duration) { seconds = CMTimeGetSeconds(duration) }
+    done.signal()
+  }
+  _ = done.wait(timeout: .now() + 10)
+  return seconds
+}
+
+/// Extracts `count` evenly spaced JPEG frames, the last one at the very end of
+/// the video, so a caller can see how the task progressed and where it ended.
+func extractFrames(video: URL, count: Int, prefix: String, maxSize: Int = 1280) -> [[String: Any]] {
+  guard count > 0 else { return [] }
+  let asset = AVURLAsset(url: video)
+  let duration = videoDuration(video)
+  guard duration.isFinite, duration > 0 else { return [] }
+  let generator = AVAssetImageGenerator(asset: asset)
+  generator.appliesPreferredTrackTransform = true
+  generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+  generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+  generator.requestedTimeToleranceAfter = .zero
+  var frames: [[String: Any]] = []
+  let lastTime = max(0, duration - 0.1)
+  for index in 0..<count {
+    let seconds = count == 1 ? lastTime : lastTime * Double(index) / Double(count - 1)
+    let done = DispatchSemaphore(value: 0)
+    var image: CGImage?
+    generator.generateCGImageAsynchronously(for: CMTime(seconds: seconds, preferredTimescale: 600)) { cg, _, _ in
+      image = cg
+      done.signal()
+    }
+    done.wait()
+    guard let image,
+          let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else { continue }
+    let path = "\(prefix)-\(index).jpg"
+    if (try? data.write(to: URL(fileURLWithPath: path))) != nil {
+      frames.append(["path": path, "seconds": (seconds * 10).rounded() / 10])
+    }
+  }
+  return frames
+}
 // MARK: - Locking
 
 func acquireLock(timeout: TimeInterval) -> Int32? {
@@ -376,7 +345,7 @@ while index < arguments.count {
   let arg = arguments[index]
   guard arg.hasPrefix("--") else { failure(BridgeError(code: "invalid_arguments", message: "Unexpected argument \(arg)")) }
   let key = String(arg.dropFirst(2))
-  if ["keep-mic", "no-stop-on-timeout", "end-session", "no-screenshot", "no-restore-focus"].contains(key) {
+  if ["keep-mic", "no-stop-on-timeout", "no-screenshot", "no-restore-focus"].contains(key) {
     flags[key] = "1"
   } else {
     guard index + 1 < arguments.count else { failure(BridgeError(code: "invalid_arguments", message: "Missing value for \(arg)")) }
@@ -397,7 +366,7 @@ func number(_ key: String, _ fallback: Double, min: Double, max: Double) -> Doub
 // MARK: - Shared preflight
 
 func baseStatus() -> [String: Any] {
-  // Screen Recording is only needed to read Skydive's on-screen notes.
+  // Screen Recording is needed for the after-task screenshot.
   var out: [String: Any] = ["accessibilityTrusted": AXIsProcessTrusted(),
                             "screenRecordingAllowed": CGPreflightScreenCaptureAccess()]
   let url = skydiveAppURL()
@@ -447,23 +416,49 @@ func requireReady() -> (URL, [String: Any]) {
 }
 
 /// Starts Skydive if needed and makes sure its launcher panel is on screen.
+/// Skydive shows its launcher by itself on launch, and a reopen event that
+/// arrives while it is still starting makes it quit. So a fresh launch gets a
+/// single open, and a reopen (which shows a hidden launcher, like a Dock
+/// click) is only sent once Skydive has been running for a few seconds.
 func ensureLauncher(_ url: URL) throws -> Skydive {
-  if runningPid() == nil {
-    openSkydive(url)
-    guard wait(20, { runningPid() != nil }) else {
-      throw BridgeError(code: "launch_failed", message: "Skydive did not start within 20 seconds.")
+  var everRan = runningApp() != nil
+  var lastOpen: Date? = nil
+  let deadline = Date().addingTimeInterval(45)
+  while Date() < deadline {
+    guard let app = runningApp() else {
+      if lastOpen == nil || Date().timeIntervalSince(lastOpen!) >= 10 {
+        openSkydive(url)
+        lastOpen = Date()
+      }
+      usleep(200_000)
+      continue
+    }
+    everRan = true
+    let sky = Skydive(pid: app.processIdentifier)
+    if sky.launcher != nil && sky.textArea != nil { return sky }
+    let age = Date().timeIntervalSince(app.launchDate ?? .distantPast)
+    if app.isFinishedLaunching && age >= 5 && (lastOpen == nil || Date().timeIntervalSince(lastOpen!) >= 5) {
+      openSkydive(url)
+      lastOpen = Date()
+    }
+    usleep(200_000)
+  }
+  if !everRan { throw BridgeError(code: "launch_failed", message: "Skydive did not start within 45 seconds.") }
+  throw BridgeError(code: "launcher_unavailable",
+    message: "Skydive's launcher did not appear within 45 seconds. Open Skydive once from ChatGPT and try again.")
+}
+
+/// Quits and restarts Skydive. Used when its launcher stops accepting keyboard
+/// focus, a state that only a restart clears.
+func relaunch(_ sky: Skydive, url: URL) throws -> Skydive {
+  if let app = NSRunningApplication(processIdentifier: sky.pid) {
+    app.terminate()
+    if !wait(10, { !sky.alive }) {
+      app.forceTerminate()
+      _ = wait(5) { !sky.alive }
     }
   }
-  guard let pid = runningPid() else { throw BridgeError(code: "launch_failed", message: "Skydive is not running.") }
-  let sky = Skydive(pid: pid)
-  if sky.launcher == nil || sky.textArea == nil {
-    openSkydive(url)
-    guard wait(10, { sky.launcher != nil && sky.textArea != nil }) else {
-      throw BridgeError(code: "launcher_unavailable",
-        message: "Skydive's launcher did not appear. Open Skydive once from ChatGPT and try again.")
-    }
-  }
-  return sky
+  return try ensureLauncher(url)
 }
 
 /// Mutes a live microphone so ambient speech cannot become instructions, and
@@ -515,9 +510,19 @@ case "stop":
   let idle = stopSkydive(sky)
   emit(["ok": idle, "status": idle ? "stopped" : "still_working", "wasWorking": wasWorking, "stopped": idle])
 
-case "notes":
-  guard let pid = runningPid() else { emit(["ok": true, "running": false, "notes": []]) }
-  emit(["ok": true, "running": true, "notes": readNotes(pid: pid).notes.map(\.text)])
+case "frames":
+  // Keyframes from a video (for example a screen recording Skydive made), so
+  // an agent can see what happened without watching the whole file.
+  guard let path = flags["video"] else { failure(BridgeError(code: "invalid_arguments", message: "--video is required.")) }
+  let video = URL(fileURLWithPath: path)
+  let count = Int(number("count", 4, min: 1, max: 24))
+  let duration = videoDuration(video)
+  guard duration.isFinite, duration > 0 else {
+    failure(BridgeError(code: "unreadable_video", message: "\(path) is not a readable video."))
+  }
+  let frames = extractFrames(video: video, count: count,
+                             prefix: flags["prefix"] ?? (video.deletingPathExtension().path + "-frame"))
+  emit(["ok": !frames.isEmpty, "durationSeconds": (duration * 10).rounded() / 10, "frames": frames], code: frames.isEmpty ? 1 : 0)
 
 case "run":
   guard let rawTask = flags["task"] else { failure(BridgeError(code: "invalid_arguments", message: "--task is required.")) }
@@ -529,7 +534,6 @@ case "run":
   let timeout = number("timeout", 300, min: 5, max: 3600)
   let startTimeout = number("start-timeout", 45, min: 5, max: 600)
   let settle = number("settle", 2.5, min: 0.5, max: 30)
-  let noteWait = number("note-wait", 4, min: 0, max: 30)
   let artifactBase = flags["artifacts"]
   installSignalHandlers()
 
@@ -542,33 +546,60 @@ case "run":
   let started = Date()
   var out: [String: Any] = ["task": task, "version": status["version"] ?? NSNull(),
                             "screenRecordingAllowed": status["screenRecordingAllowed"] ?? NSNull()]
-  let sky: Skydive
+  var sky: Skydive
   do { sky = try ensureLauncher(url) } catch let error as BridgeError { failure(error, extra: out) } catch {
     failure(BridgeError(code: "launch_failed", message: "\(error)"), extra: out)
   }
-  if sky.working {
+  if sky.working || sky.sessionActive == true {
     failure(BridgeError(code: "busy", message: "Skydive is already working on a task. Wait for it or call skydive_stop."), extra: out)
   }
   let previousApp = NSWorkspace.shared.frontmostApplication
   var actions = settleInputs(sky, keepMic: flags["keep-mic"] != nil)
-  let baseline = Set(readNotes(pid: sky.pid).notes.map(\.key))
 
-  // Type the task, verify the field, then submit. Retry once if anything
-  // else typed into the field or focus could not be held.
+  // Type the task, verify the field, then submit. If the launcher will not take
+  // keyboard focus, escalate: reopen Skydive, then restart it.
   var typed = false
-  for _ in 0..<2 where !typed && !cancelled {
+  for attempt in 0..<3 where !typed && !cancelled {
+    if attempt > 0 && !sky.acquireFocus(timeout: 1) {
+      if attempt == 1 {
+        if let app = runningApp(), app.isFinishedLaunching, Date().timeIntervalSince(app.launchDate ?? .distantPast) >= 5 {
+          openSkydive(url)
+        }
+        usleep(800_000)
+      } else if !sky.working {
+        do { sky = try relaunch(sky, url: url) } catch let error as BridgeError { failure(error, extra: out) } catch {
+          failure(BridgeError(code: "launch_failed", message: "\(error)"), extra: out)
+        }
+        actions.append("restarted Skydive because its launcher would not take keyboard focus")
+        actions += settleInputs(sky, keepMic: flags["keep-mic"] != nil)
+      }
+    }
     sky.replaceDraft("")
-    guard sky.acquireFocus(timeout: 3) else { continue }
-    if guardedType(sky, task) && wait(2, interval: 50_000, { sky.draft == task }) && sky.acquireFocus() {
+    guard sky.acquireFocus(timeout: 3) else {
+      typingIssues.append("launcher would not take keyboard focus (frontmost: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"))")
+      continue
+    }
+    guard guardedType(sky, task) else { continue }
+    guard wait(2, interval: 50_000, { sky.draft == task }) else {
+      let draft = sky.draft
+      let firstDifference = zip(draft, task).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(draft.count, task.count)
+      typingIssues.append("field held \(draft.count) of \(task.count) characters, first difference at \(firstDifference): \"\(String(draft.dropFirst(max(0, firstDifference - 20)).prefix(60)))\"")
+      continue
+    }
+    if sky.acquireFocus() {
       postKey(36)
       typed = true
+    } else {
+      typingIssues.append("lost focus before Return")
     }
   }
   if !typed {
     sky.replaceDraft("")
-    if cancelled { emit(["ok": false, "status": "cancelled", "task": task]) }
+    if cancelled { emit(["ok": false, "status": "cancelled", "task": task], code: 1) }
+    out["typingIssues"] = typingIssues
+    out["actions"] = actions
     failure(BridgeError(code: "typing_failed",
-      message: "Could not type the task into Skydive's launcher while it held focus. Another window may be taking focus."), extra: out)
+      message: "Could not type the task into Skydive's launcher: \(typingIssues.last ?? "focus was lost")."), extra: out)
   }
   let submitted = Date()
 
@@ -587,11 +618,16 @@ case "run":
   }
   out["acceptedMs"] = Int(Date().timeIntervalSince(submitted) * 1000)
 
-  // Done once Working has been absent for `settle` seconds. Skydive shows
-  // Working for the whole task, including review pauses.
+  // Skydive shows its Working indicator only while it is thinking; during a
+  // long task it disappears while the session is still connected and acting.
+  // The task is done once neither the indicator nor a connected session has
+  // been seen for `settle` seconds. The connection can lag a moment behind
+  // acceptance, so an idle reading only counts once Skydive was seen busy or
+  // a grace period has passed.
   var messages: [String] = []
   var outcome = "completed"
   var idleSince: Date? = nil
+  var sawBusy = false
   let deadline = submitted.addingTimeInterval(timeout)
   while true {
     if cancelled { outcome = "cancelled"; break }
@@ -601,50 +637,21 @@ case "run":
     for text in sky.staticTexts where !text.value.isEmpty && text.value != "Control computer" && text.description != "Usage" {
       if !messages.contains(text.value) { messages.append(text.value) }
     }
-    if sky.working {
+    if sky.working || sky.sessionActive == true {
+      sawBusy = true
       idleSince = nil
-    } else {
+    } else if sawBusy || Date().timeIntervalSince(submitted) >= 10 {
       idleSince = idleSince ?? Date()
       if Date().timeIntervalSince(idleSince!) >= settle { break }
     }
     usleep(250_000)
   }
   out["durationMs"] = Int(Date().timeIntervalSince(submitted) * 1000)
-  out["totalMs"] = Int(Date().timeIntervalSince(started) * 1000)
 
-  if outcome == "timeout" || outcome == "cancelled" {
-    if flags["no-stop-on-timeout"] == nil || outcome == "cancelled" {
-      out["stopped"] = stopSkydive(sky)
-    }
-  } else if outcome == "completed" && flags["end-session"] != nil && sky.sessionActive == true {
-    out["sessionEnded"] = stopSkydive(sky)
+  if (outcome == "timeout" && flags["no-stop-on-timeout"] == nil) || outcome == "cancelled" {
+    out["stopped"] = stopSkydive(sky)
   }
-
-  if sky.alive {
-    // A reply note can fade in a moment after Working clears. Keep reading
-    // until new notes show up and stop changing, or the note wait runs out.
-    func fresh(_ notes: [Note]) -> [String] {
-      var seen = Set<String>()
-      return notes.filter { !baseline.contains($0.key) }.map(\.text).filter { seen.insert($0).inserted }
-    }
-    var read = readNotes(pid: sky.pid)
-    if outcome == "completed" {
-      let noteDeadline = Date().addingTimeInterval(noteWait)
-      var previous = fresh(read.notes)
-      while Date() < noteDeadline && !cancelled {
-        usleep(500_000)
-        read = readNotes(pid: sky.pid)
-        let current = fresh(read.notes)
-        if !current.isEmpty && current == previous { break }
-        previous = current
-      }
-    }
-    if let artifactBase { read = readNotes(pid: sky.pid, saveTo: "\(artifactBase)-overlay") }
-    out["notes"] = fresh(read.notes)
-    out["visibleNotes"] = read.notes.map(\.text)
-    out["overlayImages"] = read.images
-    out["launcher"] = launcherState(sky)
-  }
+  if sky.alive { out["launcher"] = launcherState(sky) }
   if let artifactBase, flags["no-screenshot"] == nil, let shot = screenshot(to: "\(artifactBase)-screen.jpg") {
     out["screenshot"] = shot
   }
@@ -657,6 +664,7 @@ case "run":
       out["restoredFocusTo"] = previousApp.localizedName ?? previousApp.bundleIdentifier ?? NSNull()
     }
   }
+  out["totalMs"] = Int(Date().timeIntervalSince(started) * 1000)
   out["launcherMessages"] = messages
   out["actions"] = actions
   out["status"] = outcome
@@ -666,5 +674,5 @@ case "run":
   emit(out, code: outcome == "completed" ? 0 : 1)
 
 default:
-  failure(BridgeError(code: "invalid_arguments", message: "Unknown command \(command). Use status, run, stop, or notes."))
+  failure(BridgeError(code: "invalid_arguments", message: "Unknown command \(command). Use status, run, stop, or frames."))
 }

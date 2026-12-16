@@ -26,15 +26,16 @@ nodeRepl.createElicitation is unavailable because the MCP client does not suppor
 
 This repo installs a small launcher between Droid and the Codex server that fixes that error. It finds the Codex app on your machine, so you don't need to edit any paths by hand.
 
-It also installs a **Skydive** MCP server. [Skydive](https://openai.com/index/meet-skydive/) is the computer-use agent in the ChatGPT desktop app. You give it a goal in plain language, and it works the mouse and keyboard until the job is done. Skydive has no API, so this repo includes a small native helper that types the task into Skydive's launcher, waits for Skydive to finish, and reads back the notes Skydive shows on screen. Droid gets three tools:
+It also installs a **Skydive** MCP server. [Skydive](https://openai.com/index/meet-skydive/) is the computer-use agent in the ChatGPT desktop app. You give it a goal in plain language, and it works the mouse and keyboard until the job is done. Skydive has no API, so this repo includes a small native helper that types the task into Skydive's launcher and waits until Skydive's session ends. Droid gets four tools:
 
 | Tool | What it does |
 |------|--------------|
-| `skydive_run` | Hands Skydive a task, waits until it finishes, and returns the notes it showed plus a screenshot. Cancelling the call stops Skydive. |
+| `skydive_run` | Hands Skydive a task, waits until its session ends, and returns a screenshot of the screen afterwards. With `record_video`, Skydive records itself doing the task with QuickTime Player, and the tool returns the video's path and keyframes. Cancelling the call stops Skydive. |
+| `skydive_video_frames` | Returns evenly spaced keyframes from any video file, such as a recording Skydive made. |
 | `skydive_status` | Reports whether Skydive is installed, set up, permitted, and busy. Does not touch the screen. |
 | `skydive_stop` | Stops whatever Skydive is doing. |
 
-Use `computer-use` when Droid should drive apps step by step itself. Use `skydive` when you want to hand off a whole desktop task.
+Use `computer-use` when Droid should drive apps step by step itself. Use `skydive` when you want to hand off a whole desktop task, such as browsing a site, working in Teams or Slack, or clicking through an app you are building to find bugs.
 
 ## Requirements
 
@@ -42,7 +43,7 @@ Use `computer-use` when Droid should drive apps step by step itself. Use `skydiv
 - The Codex desktop app, installed anywhere (it's usually `/Applications/ChatGPT.app` or `/Applications/Codex.app`).
 - Computer Use turned on in the Codex app at least once, with its macOS permissions granted. Codex installs a helper app at `~/.codex/computer-use/Codex Computer Use.app` and asks for Accessibility and Screen Recording access. Droid uses the same helper.
 - Factory Droid (the CLI or the Factory App).
-- For Skydive (optional): a ChatGPT desktop app that includes Skydive, with Skydive opened once from the ChatGPT sidebar and its setup finished. You also need the Xcode Command Line Tools (`xcode-select --install`) to build the helper, and Accessibility access for the app that runs Droid (your terminal or the Factory app). Screen Recording access for that app lets the helper read Skydive's on-screen notes. If any of this is missing, the installer sets up Computer Use and skips Skydive.
+- For Skydive (optional): a ChatGPT desktop app that includes Skydive, with Skydive opened once from the ChatGPT sidebar and its setup finished. You also need the Xcode Command Line Tools (`xcode-select --install`) to build the helper, and Accessibility access for the app that runs Droid (your terminal or the Factory app). Screen Recording access for that app lets the helper return a screenshot after each task. If any of this is missing, the installer sets up Computer Use and skips Skydive.
 
 You don't need your own Node.js. The scripts use the Node runtime that ships inside the Codex app.
 
@@ -89,9 +90,11 @@ Then try it in Droid:
 
 Droid opens Calculator, switches to Scientific mode, and shows `√(π) = 1.77245385`.
 
-> Ask Skydive what the capital of Japan is, and have it show the answer as an on-screen note.
+> Have Skydive open Hacker News in Safari and record a video of it, then tell me what the top story is.
 
-Droid calls `skydive_run`, Skydive shows a `Tokyo` note, and Droid gets `Tokyo` back as text.
+Droid calls `skydive_run` with `record_video`. Skydive starts a QuickTime screen recording, opens the site, stops the recording, and saves it to your Desktop. Droid gets the video's path, keyframes from it, and a final screenshot, and reads the answer from those images.
+
+Skydive reports nothing back by itself. A `completed` result means Skydive's session ended, not that the task succeeded. Check the screenshot, the keyframes, or the files and apps Skydive was asked to change. To get an answer back as text, ask Skydive to write it somewhere Droid can read, such as a file.
 
 Skydive works on the real screen. While it runs, it moves the pointer and types, and its launcher takes keyboard focus for a moment while the task is typed in. Skydive runs one task at a time, and each task counts toward your ChatGPT plan's weekly Skydive usage.
 
@@ -209,10 +212,10 @@ Skydive has no programmatic interface. Its launcher only accepts real keystrokes
 2. Mutes a live microphone so background speech can't turn into instructions.
 3. Clicks **Continue** if Skydive paused at a usage notice.
 4. Focuses the launcher's Instructions field and types the task as keyboard events. Before every character it checks that the field still has focus. It presses Return only once the field holds exactly the task.
-5. Waits for Skydive's **Working** indicator to clear, then reads Skydive's on-screen notes and takes a screenshot.
+5. Waits until Skydive's session has ended (no **Working** indicator and no connected session) for 2.5 seconds, then takes a screenshot.
 6. Stops Skydive if the call times out or is cancelled.
 
-Skydive draws its notes into overlay windows that have no Accessibility text. The helper captures those windows and reads them with macOS text recognition (Vision). Only notes that weren't on screen before the task are returned. See [docs/how-it-works.md](docs/how-it-works.md#skydive) for details.
+If the launcher will not take keyboard focus, the helper reopens Skydive and, if that doesn't help, restarts it. For `record_video`, the server wraps the task in instructions to record the screen with QuickTime Player and save the video to the Desktop under a given name. It then finds that video and extracts keyframes with AVFoundation. See [docs/how-it-works.md](docs/how-it-works.md#skydive) for details.
 
 ## Security
 
@@ -236,8 +239,9 @@ Skydive draws its notes into overlay windows that have no Accessibility text. Th
 | `js execution timed out; kernel reset` | JavaScript bindings were cleared. Rebind the app or tab and observe its current state. Earlier actions may already have happened. |
 | `Skydive skipped: Could not compile the Skydive helper` or `The Xcode Command Line Tools are not installed` | Install the Xcode Command Line Tools with `xcode-select --install`, then re-run the installer. |
 | `skydive_status` says Accessibility is not allowed | Grant Accessibility to the app that runs Droid (your terminal or the Factory app) in System Settings > Privacy & Security > Accessibility, then restart that app. |
-| `skydive_run` returns no notes | Ask Skydive to show the answer as an on-screen note, and check that the app running Droid has Screen Recording access. The screenshot is always returned. |
-| `typing_failed` | Another window kept taking keyboard focus while the task was typed. Retry when the desktop is idle. |
+| `skydive_run` returns no screenshot | Grant Screen Recording to the app that runs Droid in System Settings > Privacy & Security > Screen Recording. |
+| `No screen recording was found` | Skydive did not save a recording. Look at the keyframes or screenshot to see where it stopped, and check that QuickTime Player is allowed to record the screen. |
+| `typing_failed` | Another window kept taking keyboard focus while the task was typed, even after the helper restarted Skydive. The error lists what happened on each attempt. Retry when the desktop is idle. |
 | `Skydive did not accept the task` | Look at Skydive's launcher for a usage-limit or permission notice. |
 | `The browser access host is unavailable` | This Codex build requires its browser-access host. Auto-approving forms does not provide host-issued access grants. Desktop control remains independently usable. |
 
